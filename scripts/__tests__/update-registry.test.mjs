@@ -1,318 +1,171 @@
-import { describe, it, before, after } from "node:test";
+import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync, mkdirSync, writeFileSync, readFileSync, copyFileSync } from "fs";
+import { mkdirSync, readFileSync, writeFileSync } from "fs";
 import { join, resolve } from "path";
-import { tmpdir } from "os";
+import { pathToFileURL } from "url";
 import { updateRegistry } from "../update-registry.mjs";
+import { scriptSandbox, tempDir } from "./sandbox.mjs";
 
-const REPO_ROOT = resolve(import.meta.dirname, "../..");
-const REAL_REGISTRY = join(REPO_ROOT, "registry", "registry.json");
-const REAL_VERSIONS = join(REPO_ROOT, "sdk", "versions.json");
+const readJson = (file) => JSON.parse(readFileSync(file, "utf8"));
+const registryFixture = resolve(import.meta.dirname, "fixtures/mock-registry.json");
 
-function makeTempDir() {
-  return mkdtempSync(join(tmpdir(), "update-registry-test-"));
-}
-
-function makeTestRegistry(tmpDir, plugins = []) {
-  const registryPath = join(tmpDir, "registry.json");
-  writeFileSync(
-    registryPath,
-    JSON.stringify({
-      version: 1,
-      updated: "2026-01-01T00:00:00.000Z",
-      supportedApis: { latest: "0.7", minimum: "0.6", versions: ["0.6", "0.7"] },
-      plugins,
-    }, null, 2) + "\n"
-  );
-  return registryPath;
-}
-
-function makeRelease(overrides = {}) {
+function release(pluginId = "test-plugin", version = "1.0.0", overrides = {}) {
   return {
-    pluginId: "test-plugin",
-    version: "1.0.0",
-    tag: "test-plugin-v1.0.0",
+    pluginId,
+    version,
+    tag: `${pluginId}-v${version}`,
     sha256: "abc123def456",
     size: 5000,
     manifest: {
-      id: "test-plugin",
+      id: pluginId,
+      version,
       name: "Test Plugin",
-      version: "1.0.0",
       description: "A test plugin",
       author: "Test Author",
       engine: { api: 0.7 },
       scope: "project",
       main: "./dist/main.js",
       permissions: ["storage", "notifications"],
+      ...overrides,
     },
-    ...overrides,
   };
 }
 
-describe("update-registry.mjs", () => {
-  describe("add new plugin", () => {
-    let tmpDir;
-    let result;
-    let registryPath;
+function fixture(t) {
+  const registryPath = join(tempDir(t), "registry.json");
+  writeFileSync(registryPath, readFileSync(registryFixture));
+  return { registryPath, validate: false };
+}
 
-    before(async () => {
-      tmpDir = makeTempDir();
-      registryPath = makeTestRegistry(tmpDir);
+async function isolatedUpdater(t) {
+  const root = scriptSandbox(t, "update-registry", "validate-registry");
+  const { updateRegistry } = await import(pathToFileURL(join(root, "scripts/update-registry.mjs")));
+  const dir = join(root, "registry");
+  mkdirSync(dir);
+  return { updateRegistry, dir };
+}
 
-      result = await updateRegistry([makeRelease()], {
-        registryPath,
-        versionsPath: REAL_VERSIONS,
-        validate: false,
-      });
-    });
-
-    after(() => rmSync(tmpDir, { recursive: true, force: true }));
-
-    it("returns no errors", () => {
-      assert.equal(result.errors.length, 0);
-    });
-
-    it("creates new plugin entry", () => {
-      const plugin = result.registry.plugins.find((p) => p.id === "test-plugin");
-      assert.ok(plugin);
-      assert.equal(plugin.name, "Test Plugin");
-      assert.equal(plugin.description, "A test plugin");
-      assert.equal(plugin.author, "Test Author");
-      assert.equal(plugin.official, true);
-    });
-
-    it("sets latest version", () => {
-      const plugin = result.registry.plugins.find((p) => p.id === "test-plugin");
-      assert.equal(plugin.latest, "1.0.0");
-    });
-
-    it("creates release entry with correct fields", () => {
-      const plugin = result.registry.plugins.find((p) => p.id === "test-plugin");
-      const release = plugin.releases["1.0.0"];
-      assert.ok(release);
-      assert.equal(release.api, 0.7);
-      assert.equal(release.sha256, "abc123def456");
-      assert.equal(release.size, 5000);
-      assert.deepEqual(release.permissions, ["storage", "notifications"]);
-      assert.ok(release.asset.includes("test-plugin-v1.0.0"));
-    });
-
-    it("writes to disk", () => {
-      const onDisk = JSON.parse(readFileSync(registryPath, "utf8"));
-      assert.equal(onDisk.plugins.length, 1);
-      assert.equal(onDisk.plugins[0].id, "test-plugin");
-    });
-  });
-
-  describe("update existing plugin", () => {
-    let tmpDir;
-    let result;
-
-    before(async () => {
-      tmpDir = makeTempDir();
-      const registryPath = makeTestRegistry(tmpDir, [
-        {
-          id: "test-plugin",
-          name: "Test Plugin",
-          description: "Old description",
-          author: "Old Author",
-          official: true,
-          repo: "https://github.com/test/repo",
-          path: "plugins/test-plugin",
-          tags: ["test"],
-          latest: "0.9.0",
-          releases: {
-            "0.9.0": {
-              api: 0.6,
-              asset: "https://example.com/old.zip",
-              sha256: "old-hash",
-              permissions: ["storage"],
-              size: 3000,
-            },
-          },
+describe("updateRegistry", () => {
+  it("creates a registry and persists the exact release metadata", async (t) => {
+    const registryPath = join(tempDir(t), "new.json");
+    const { registry } = await updateRegistry([release()], { registryPath, validate: false });
+    assert.equal(registry.version, 1);
+    assert.deepEqual(registry.plugins, [{
+      id: "test-plugin",
+      name: "Test Plugin",
+      description: "A test plugin",
+      author: "Test Author",
+      official: true,
+      repo: "https://github.com/Agent-Clubhouse/Clubhouse-Workshop",
+      path: "plugins/test-plugin",
+      tags: [],
+      latest: "1.0.0",
+      releases: {
+        "1.0.0": {
+          api: 0.7,
+          asset: "https://github.com/Agent-Clubhouse/Clubhouse-Workshop/releases/download/test-plugin-v1.0.0/test-plugin-v1.0.0.zip",
+          sha256: "abc123def456",
+          size: 5000,
+          permissions: ["storage", "notifications"],
         },
-      ]);
-
-      const release = makeRelease({
-        manifest: {
-          ...makeRelease().manifest,
-          description: "Updated description",
-          author: "New Author",
-        },
-      });
-
-      result = await updateRegistry([release], {
-        registryPath,
-        versionsPath: REAL_VERSIONS,
-        validate: false,
-      });
-    });
-
-    after(() => rmSync(tmpDir, { recursive: true, force: true }));
-
-    it("updates latest to new version", () => {
-      const plugin = result.registry.plugins.find((p) => p.id === "test-plugin");
-      assert.equal(plugin.latest, "1.0.0");
-    });
-
-    it("preserves old releases", () => {
-      const plugin = result.registry.plugins.find((p) => p.id === "test-plugin");
-      assert.ok(plugin.releases["0.9.0"]);
-      assert.equal(plugin.releases["0.9.0"].sha256, "old-hash");
-    });
-
-    it("adds new release entry", () => {
-      const plugin = result.registry.plugins.find((p) => p.id === "test-plugin");
-      assert.ok(plugin.releases["1.0.0"]);
-      assert.equal(plugin.releases["1.0.0"].sha256, "abc123def456");
-    });
-
-    it("updates metadata from manifest", () => {
-      const plugin = result.registry.plugins.find((p) => p.id === "test-plugin");
-      assert.equal(plugin.description, "Updated description");
-      assert.equal(plugin.author, "New Author");
-    });
+      },
+    }]);
+    assert.equal(readFileSync(registryPath, "utf8"), JSON.stringify(registry, null, 2) + "\n");
   });
 
-  describe("batch update", () => {
-    let tmpDir;
-    let result;
-
-    before(async () => {
-      tmpDir = makeTempDir();
-      const registryPath = makeTestRegistry(tmpDir);
-
-      const releases = [
-        makeRelease({ pluginId: "plugin-a", version: "1.0.0", tag: "plugin-a-v1.0.0", manifest: { ...makeRelease().manifest, id: "plugin-a", name: "Plugin A" } }),
-        makeRelease({ pluginId: "plugin-b", version: "2.0.0", tag: "plugin-b-v2.0.0", manifest: { ...makeRelease().manifest, id: "plugin-b", name: "Plugin B", version: "2.0.0" } }),
-        makeRelease({ pluginId: "plugin-c", version: "0.1.0", tag: "plugin-c-v0.1.0", manifest: { ...makeRelease().manifest, id: "plugin-c", name: "Plugin C", version: "0.1.0", kind: "pack", permissions: [] } }),
-      ];
-
-      result = await updateRegistry(releases, {
-        registryPath,
-        versionsPath: REAL_VERSIONS,
-        validate: false,
-      });
-    });
-
-    after(() => rmSync(tmpDir, { recursive: true, force: true }));
-
-    it("creates all three plugins", () => {
-      assert.equal(result.registry.plugins.length, 3);
-      const ids = result.registry.plugins.map((p) => p.id).sort();
-      assert.deepEqual(ids, ["plugin-a", "plugin-b", "plugin-c"]);
-    });
-
-    it("each has correct latest version", () => {
-      const a = result.registry.plugins.find((p) => p.id === "plugin-a");
-      const b = result.registry.plugins.find((p) => p.id === "plugin-b");
-      const c = result.registry.plugins.find((p) => p.id === "plugin-c");
-      assert.equal(a.latest, "1.0.0");
-      assert.equal(b.latest, "2.0.0");
-      assert.equal(c.latest, "0.1.0");
-    });
+  it("refreshes existing metadata while retaining previous releases and other plugins", async (t) => {
+    const options = fixture(t);
+    const [original, other] = readJson(options.registryPath).plugins;
+    const { registry } = await updateRegistry([release(original.id, "1.1.0")], options);
+    const [updated, untouched] = registry.plugins;
+    assert.equal(registry.plugins.length, 2);
+    assert.deepEqual(untouched, other);
+    assert.equal(updated.name, "Test Plugin");
+    assert.equal(updated.description, "A test plugin");
+    assert.equal(updated.author, "Test Author");
+    assert.equal(updated.latest, "1.1.0");
+    assert.equal(updated.repo, original.repo);
+    assert.deepEqual(updated.tags, original.tags);
+    assert.deepEqual(updated.releases["1.0.0"], original.releases["1.0.0"]);
+    assert.equal(updated.releases["1.1.0"].sha256, "abc123def456");
   });
 
-  describe("registry validation passes", () => {
-    let tmpDir;
-    let backupRegistry;
-
-    before(() => {
-      // Backup real registry
-      backupRegistry = readFileSync(REAL_REGISTRY, "utf8");
-    });
-
-    after(() => {
-      // Restore real registry
-      writeFileSync(REAL_REGISTRY, backupRegistry);
-    });
-
-    it("validates successfully after update", async () => {
-      // Use the real registry path so validateRegistry() can find it
-      const release = makeRelease({
-        pluginId: "validation-test",
-        version: "1.0.0",
-        tag: "validation-test-v1.0.0",
-        sha256: "a".repeat(64),
-        manifest: {
-          ...makeRelease().manifest,
-          id: "validation-test",
-          name: "Validation Test",
-        },
-      });
-
-      const result = await updateRegistry([release], {
-        registryPath: REAL_REGISTRY,
-        versionsPath: REAL_VERSIONS,
-        validate: true,
-      });
-
-      assert.equal(result.errors.length, 0);
-    });
+  it("groups repeated IDs within a batch and preserves insertion order on retry", async (t) => {
+    const options = { ...fixture(t), repo: "https://example.invalid/workshop" };
+    const batch = [
+      release("plugin-b", "2.0.0"),
+      release("plugin-a", "1.0.0"),
+      release("plugin-c", "0.1.0", { kind: "pack", permissions: undefined }),
+      release("plugin-b", "2.1.0"),
+    ];
+    const { registry } = await updateRegistry(batch, options);
+    assert.deepEqual(registry.plugins.map(p => [p.id, p.latest]), [
+      ["existing-plugin", "1.0.0"], ["another-plugin", "2.0.0"],
+      ["plugin-b", "2.1.0"], ["plugin-a", "1.0.0"], ["plugin-c", "0.1.0"],
+    ]);
+    const b = registry.plugins[2];
+    const c = registry.plugins[4];
+    assert.deepEqual(Object.keys(b.releases), ["2.0.0", "2.1.0"]);
+    assert.equal(b.releases["2.1.0"].asset, "https://example.invalid/workshop/releases/download/plugin-b-v2.1.0/plugin-b-v2.1.0.zip");
+    assert.deepEqual(c.releases["0.1.0"].permissions, []);
+    await updateRegistry(batch, options);
+    assert.deepEqual(readJson(options.registryPath).plugins, registry.plugins);
   });
 
-  describe("supportedApis sync", () => {
-    let tmpDir;
-    let result;
-
-    before(async () => {
-      tmpDir = makeTempDir();
-      const registryPath = makeTestRegistry(tmpDir);
-
-      result = await updateRegistry([makeRelease()], {
-        registryPath,
-        versionsPath: REAL_VERSIONS,
-        validate: false,
-      });
-    });
-
-    after(() => rmSync(tmpDir, { recursive: true, force: true }));
-
-    it("syncs latest from sdk/versions.json", () => {
-      const sdkVersions = JSON.parse(readFileSync(REAL_VERSIONS, "utf8"));
-      assert.equal(result.registry.supportedApis.latest, sdkVersions.latest);
-    });
-
-    it("syncs minimum from sdk/versions.json", () => {
-      const sdkVersions = JSON.parse(readFileSync(REAL_VERSIONS, "utf8"));
-      assert.equal(result.registry.supportedApis.minimum, sdkVersions.minimum);
-    });
-
-    it("includes only non-removed versions", () => {
-      const sdkVersions = JSON.parse(readFileSync(REAL_VERSIONS, "utf8"));
-      const expected = Object.entries(sdkVersions.versions)
-        .filter(([_, e]) => e.status !== "removed")
-        .map(([v]) => v);
-      assert.deepEqual(result.registry.supportedApis.versions, expected);
-    });
+  it("updates only the first matching record if the input contains duplicate IDs", async (t) => {
+    const options = fixture(t);
+    const registry = readJson(options.registryPath);
+    const duplicate = { ...registry.plugins[0], name: "Duplicate" };
+    registry.plugins.push(duplicate);
+    writeFileSync(options.registryPath, JSON.stringify(registry));
+    const result = await updateRegistry([release(duplicate.id, "1.1.0")], options);
+    assert.equal(result.registry.plugins[0].latest, "1.1.0");
+    assert.deepEqual(result.registry.plugins[2], duplicate);
   });
 
-  describe("idempotent", () => {
-    let tmpDir;
-    let registryPath;
+  it("syncs active and deprecated API versions, omitting removed ones", async (t) => {
+    const options = fixture(t);
+    const versionsPath = join(tempDir(t), "versions.json");
+    const versions = {
+      "0.1": { status: "removed" },
+      "0.2": { status: "deprecated" },
+      "0.3": { status: "active" },
+    };
+    writeFileSync(versionsPath, JSON.stringify({ latest: "0.3", minimum: "0.2", versions }));
+    const { registry } = await updateRegistry([], { ...options, versionsPath });
+    assert.deepEqual(registry.supportedApis, { latest: "0.3", minimum: "0.2", versions: ["0.2", "0.3"] });
+  });
 
-    before(() => {
-      tmpDir = makeTempDir();
-      registryPath = makeTestRegistry(tmpDir);
-    });
+  it("validates the file it wrote and can repair an invalid release", async (t) => {
+    const { updateRegistry, dir } = await isolatedUpdater(t);
+    const invalid = release("test-plugin", "1.0.0", { permissions: ["invalid-permission"] });
+    const rejected = await updateRegistry([invalid]);
+    assert.deepEqual(rejected.errors, ['test-plugin@1.0.0: unknown permission "invalid-permission"']);
 
-    after(() => rmSync(tmpDir, { recursive: true, force: true }));
+    const result = await updateRegistry([release()]);
+    assert.deepEqual(result.errors, []);
+    assert.deepEqual(result.warnings, []);
+    assert.deepEqual(readJson(join(dir, "registry.json")), result.registry);
+    assert.equal(result.registry.plugins.length, 1);
+    assert.deepEqual(result.registry.plugins[0].releases["1.0.0"].permissions, ["storage", "notifications"]);
+  });
 
-    it("running same release twice does not corrupt registry", async () => {
-      const release = makeRelease();
+  it("keeps preview releases separate from stable and respects explicit paths", async (t) => {
+    const { updateRegistry, dir } = await isolatedUpdater(t);
+    const stable = join(dir, "registry.json");
+    const previous = readFileSync(registryFixture, "utf8");
+    writeFileSync(stable, previous);
+    const result = await updateRegistry([release()], { channel: "preview" });
+    const preview = join(dir, "preview-registry.json");
+    const first = readFileSync(preview, "utf8");
+    assert.deepEqual(result.errors, []);
+    assert.equal(JSON.parse(first).plugins[0].id, "test-plugin");
+    assert.equal(readFileSync(stable, "utf8"), previous);
 
-      await updateRegistry([release], { registryPath, versionsPath: REAL_VERSIONS, validate: false });
-      const first = JSON.parse(readFileSync(registryPath, "utf8"));
-
-      await updateRegistry([release], { registryPath, versionsPath: REAL_VERSIONS, validate: false });
-      const second = JSON.parse(readFileSync(registryPath, "utf8"));
-
-      // Should still have exactly one plugin
-      assert.equal(second.plugins.length, 1);
-      // Should still have exactly one release
-      assert.equal(Object.keys(second.plugins[0].releases).length, 1);
-      // Latest should be the same
-      assert.equal(second.plugins[0].latest, first.plugins[0].latest);
-    });
+    const registryPath = join(dir, "custom.json");
+    await updateRegistry([release("custom")], { registryPath, channel: "preview", validate: false });
+    assert.equal(readJson(registryPath).plugins[0].id, "custom");
+    assert.equal(readFileSync(preview, "utf8"), first);
+    assert.equal(readFileSync(stable, "utf8"), previous);
   });
 });
