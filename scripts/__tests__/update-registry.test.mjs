@@ -76,13 +76,14 @@ describe("updateRegistry", () => {
   it("refreshes existing metadata while retaining previous releases and other plugins", async (t) => {
     const options = fixture(t);
     const [original, other] = readJson(options.registryPath).plugins;
-    const { registry } = await updateRegistry([release(original.id, "1.1.0")], options);
+    const change = release(original.id, "1.1.0", { author: "New Author" });
+    const { registry } = await updateRegistry([change], options);
     const [updated, untouched] = registry.plugins;
     assert.equal(registry.plugins.length, 2);
     assert.deepEqual(untouched, other);
     assert.equal(updated.name, "Test Plugin");
     assert.equal(updated.description, "A test plugin");
-    assert.equal(updated.author, "Test Author");
+    assert.equal(updated.author, "New Author");
     assert.equal(updated.latest, "1.1.0");
     assert.equal(updated.repo, original.repo);
     assert.deepEqual(updated.tags, original.tags);
