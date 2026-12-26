@@ -1,213 +1,98 @@
-import { describe, it, before, after } from "node:test";
+import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, cpSync, rmSync, existsSync, readFileSync, writeFileSync, mkdirSync } from "fs";
+import { cpSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "fs";
 import { join, resolve } from "path";
-import { tmpdir } from "os";
-import { execSync } from "child_process";
+import { execFileSync, spawnSync } from "child_process";
 import { createHash } from "crypto";
+import { scriptSandbox } from "./sandbox.mjs";
 
-const FIXTURES = resolve(import.meta.dirname, "fixtures");
-const REPO_ROOT = resolve(import.meta.dirname, "../..");
+const fixtures = resolve(import.meta.dirname, "fixtures");
 
-// We import the function dynamically to avoid side-effects from CLI parsing
-async function importReleasePlugin() {
-  // The module's CLI code runs on import, so we test via subprocess
-}
+// The CLI writes its zip next to scripts/. Keep both the plugin and its output
+// private so a test can never overwrite a release archive in the checkout.
+function setup(t, id, fixture) {
+  const root = realpathSync(scriptSandbox(t, "release-plugin", "validate-manifest"));
+  const pluginDir = join(root, id);
+  if (fixture) cpSync(join(fixtures, fixture), pluginDir, { recursive: true });
+  else mkdirSync(pluginDir);
 
-function run(pluginDir, version, extraArgs = "") {
-  const script = resolve(import.meta.dirname, "../release-plugin.mjs");
-  const cmd = `node "${script}" "${pluginDir}" "${version}" ${extraArgs}`;
-  return execSync(cmd, { cwd: REPO_ROOT, encoding: "utf8", timeout: 30000 });
-}
-
-function runExpectFail(pluginDir, version, extraArgs = "") {
-  const script = resolve(import.meta.dirname, "../release-plugin.mjs");
-  const cmd = `node "${script}" "${pluginDir}" "${version}" ${extraArgs}`;
-  try {
-    execSync(cmd, { cwd: REPO_ROOT, encoding: "utf8", timeout: 30000, stdio: "pipe" });
-    assert.fail("Expected command to fail");
-  } catch (e) {
-    return e;
+  function run(version) {
+    const result = spawnSync(process.execPath, ["scripts/release-plugin.mjs", pluginDir, version], {
+      cwd: root, encoding: "utf8", timeout: 30000,
+    });
+    assert.ifError(result.error);
+    return result;
   }
-}
 
-function makeTempDir() {
-  return mkdtempSync(join(tmpdir(), "release-plugin-test-"));
+  function expectFailure(version, diagnostic) {
+    const { status, stdout, stderr } = run(version);
+    assert.equal(status, 1, stderr);
+    assert.equal(stdout, "");
+    assert.match(stderr, diagnostic);
+  }
+
+  function expectRelease(version) {
+    const { status, stdout, stderr } = run(version);
+    assert.equal(status, 0, stderr);
+    const result = JSON.parse(stdout);
+    const tag = `${id}-v${version}`;
+    assert.equal(result.pluginId, id);
+    assert.equal(result.version, version);
+    assert.equal(result.tag, tag);
+    assert.equal(result.zipPath, join(root, tag + ".zip"));
+    assert.deepEqual(result.manifest, JSON.parse(readFileSync(join(pluginDir, "manifest.json"), "utf8")));
+    const data = readFileSync(result.zipPath);
+    assert.ok(data.length > 0);
+    assert.equal(result.size, data.length);
+    assert.equal(result.sha256, createHash("sha256").update(data).digest("hex"));
+    const listing = execFileSync("unzip", ["-Z1", result.zipPath], { encoding: "utf8" });
+    const entries = listing.trim().split(/\r?\n/);
+    assert.ok(entries.includes("manifest.json"));
+    return entries;
+  }
+
+  return { pluginDir, expectRelease, expectFailure };
 }
 
 describe("release-plugin.mjs", () => {
-  describe("pack plugin (no build)", () => {
-    let tmpDir;
-    let output;
-
-    before(() => {
-      tmpDir = makeTempDir();
-      cpSync(join(FIXTURES, "pack-plugin"), join(tmpDir, "test-pack"), { recursive: true });
-      const stdout = run(join(tmpDir, "test-pack"), "0.1.0");
-      // Extract JSON from stdout (skip any warning lines)
-      const jsonStart = stdout.indexOf("{");
-      output = JSON.parse(stdout.slice(jsonStart));
-    });
-
-    after(() => {
-      rmSync(tmpDir, { recursive: true, force: true });
-      // Clean up zip
-      if (output?.zipPath && existsSync(output.zipPath)) {
-        rmSync(output.zipPath);
-      }
-    });
-
-    it("outputs correct pluginId", () => {
-      assert.equal(output.pluginId, "test-pack");
-    });
-
-    it("outputs correct version", () => {
-      assert.equal(output.version, "0.1.0");
-    });
-
-    it("outputs correct tag", () => {
-      assert.equal(output.tag, "test-pack-v0.1.0");
-    });
-
-    it("outputs valid sha256", () => {
-      assert.match(output.sha256, /^[a-f0-9]{64}$/);
-      // Verify sha256 matches actual file
-      const data = readFileSync(output.zipPath);
-      const expected = createHash("sha256").update(data).digest("hex");
-      assert.equal(output.sha256, expected);
-    });
-
-    it("outputs valid size", () => {
-      assert.equal(typeof output.size, "number");
-      assert.ok(output.size > 0);
-    });
-
-    it("zip file exists", () => {
-      assert.ok(existsSync(output.zipPath));
-    });
-
-    it("zip contains manifest.json", () => {
-      const listing = execSync(`unzip -l "${output.zipPath}"`, { encoding: "utf8" });
-      assert.ok(listing.includes("manifest.json"));
-    });
-
-    it("zip does not contain dist/", () => {
-      const listing = execSync(`unzip -l "${output.zipPath}"`, { encoding: "utf8" });
-      assert.ok(!listing.includes("dist/"));
-    });
-
-    it("includes manifest in output", () => {
-      assert.equal(output.manifest.id, "test-pack");
-      assert.equal(output.manifest.kind, "pack");
-    });
+  it("packages a pack with its README and excludes even an existing dist directory", (t) => {
+    const { pluginDir, expectRelease } = setup(t, "test-pack", "pack-plugin");
+    writeFileSync(join(pluginDir, "README.md"), "Test pack");
+    mkdirSync(join(pluginDir, "dist"));
+    writeFileSync(join(pluginDir, "dist/main.js"), "not a pack asset");
+    assert.deepEqual(expectRelease("0.1.0").sort(), ["README.md", "manifest.json"]);
   });
 
-  describe("full plugin (with build)", () => {
-    let tmpDir;
-    let output;
-
-    before(() => {
-      tmpDir = makeTempDir();
-      cpSync(join(FIXTURES, "full-plugin"), join(tmpDir, "test-full"), { recursive: true });
-      const stdout = run(join(tmpDir, "test-full"), "1.0.0");
-      const jsonStart = stdout.indexOf("{");
-      output = JSON.parse(stdout.slice(jsonStart));
-    });
-
-    after(() => {
-      rmSync(tmpDir, { recursive: true, force: true });
-      if (output?.zipPath && existsSync(output.zipPath)) {
-        rmSync(output.zipPath);
-      }
-    });
-
-    it("outputs correct pluginId", () => {
-      assert.equal(output.pluginId, "test-full");
-    });
-
-    it("outputs correct version", () => {
-      assert.equal(output.version, "1.0.0");
-    });
-
-    it("creates dist/main.js via build", () => {
-      assert.ok(existsSync(join(tmpDir, "test-full", "dist", "main.js")));
-    });
-
-    it("zip contains dist/", () => {
-      const listing = execSync(`unzip -l "${output.zipPath}"`, { encoding: "utf8" });
-      assert.ok(listing.includes("dist/"));
-    });
-
-    it("zip contains manifest.json", () => {
-      const listing = execSync(`unzip -l "${output.zipPath}"`, { encoding: "utf8" });
-      assert.ok(listing.includes("manifest.json"));
-    });
+  it("packages a full plugin (with build) including the built entry point", (t) => {
+    const { pluginDir, expectRelease } = setup(t, "test-full", "full-plugin");
+    const entries = expectRelease("1.0.0");
+    assert.ok(entries.includes("dist/main.js"));
+    assert.deepEqual(readFileSync(join(pluginDir, "dist/main.js")), readFileSync(join(pluginDir, "src/main.tsx")));
   });
 
-  describe("version mismatch", () => {
-    it("fails when expected version does not match manifest", () => {
-      const tmpDir = makeTempDir();
-      try {
-        cpSync(join(FIXTURES, "pack-plugin"), join(tmpDir, "test-pack"), { recursive: true });
-        const err = runExpectFail(join(tmpDir, "test-pack"), "9.9.9");
-        assert.ok(err.stderr.includes("Version mismatch") || err.message.includes("Version mismatch"));
-      } finally {
-        rmSync(tmpDir, { recursive: true, force: true });
-      }
-    });
+  it("rejects a version mismatch", (t) => {
+    const { expectFailure } = setup(t, "test-pack", "pack-plugin");
+    expectFailure("9.9.9", /^ERROR: Version mismatch: manifest has 0\.1\.0, expected 9\.9\.9\n$/);
   });
 
-  describe("missing manifest", () => {
-    it("fails when manifest.json is missing", () => {
-      const tmpDir = makeTempDir();
-      try {
-        mkdirSync(join(tmpDir, "empty-plugin"), { recursive: true });
-        const err = runExpectFail(join(tmpDir, "empty-plugin"), "1.0.0");
-        assert.ok(err.stderr.includes("manifest.json not found") || err.status !== 0);
-      } finally {
-        rmSync(tmpDir, { recursive: true, force: true });
-      }
-    });
+  it("reports a missing manifest", (t) => {
+    const { expectFailure } = setup(t, "empty-plugin");
+    expectFailure("1.0.0", /^ERROR: manifest\.json not found in /);
   });
 
-  describe("invalid permissions", () => {
-    it("fails when manifest has unknown permissions", () => {
-      const tmpDir = makeTempDir();
-      try {
-        cpSync(join(FIXTURES, "bad-manifest"), join(tmpDir, "bad-plugin"), { recursive: true });
-        const err = runExpectFail(join(tmpDir, "bad-plugin"), "1.0.0");
-        assert.ok(err.stderr.includes("Unknown permission") || err.status !== 0);
-      } finally {
-        rmSync(tmpDir, { recursive: true, force: true });
-      }
-    });
+  it("rejects unknown permissions even when the entry point exists", (t) => {
+    const { pluginDir, expectFailure } = setup(t, "bad-plugin", "bad-manifest");
+    mkdirSync(join(pluginDir, "dist"));
+    writeFileSync(join(pluginDir, "dist/main.js"), "");
+    expectFailure("1.0.0", /^ERROR: Unknown permission: "nonexistent-permission"/);
   });
 
-  describe("strict mode - missing dist/main.js", () => {
-    it("fails when main is declared but dist/main.js does not exist", () => {
-      const tmpDir = makeTempDir();
-      try {
-        // Create a plugin with main declared but no dist/ and no package.json (so no build step)
-        mkdirSync(join(tmpDir, "no-dist"), { recursive: true });
-        writeFileSync(
-          join(tmpDir, "no-dist", "manifest.json"),
-          JSON.stringify({
-            id: "no-dist",
-            name: "No Dist",
-            version: "1.0.0",
-            description: "Missing dist",
-            author: "Test",
-            engine: { api: 0.7 },
-            scope: "project",
-            main: "./dist/main.js",
-            permissions: [],
-          })
-        );
-        const err = runExpectFail(join(tmpDir, "no-dist"), "1.0.0");
-        assert.ok(err.stderr.includes("main entry point not found") || err.status !== 0);
-      } finally {
-        rmSync(tmpDir, { recursive: true, force: true });
-      }
-    });
+  it("rejects a missing entry point, then accepts the repaired prebuilt plugin", (t) => {
+    const { pluginDir, expectFailure, expectRelease } = setup(t, "test-full");
+    cpSync(join(fixtures, "full-plugin/manifest.json"), join(pluginDir, "manifest.json"));
+    expectFailure("1.0.0", /^ERROR: main entry point not found: \.\/dist\/main\.js\n$/);
+    mkdirSync(join(pluginDir, "dist"));
+    writeFileSync(join(pluginDir, "dist/main.js"), "export {};");
+    assert.ok(expectRelease("1.0.0").includes("dist/main.js"));
   });
 });
