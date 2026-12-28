@@ -65,7 +65,17 @@ function getExtension(name: string): string {
   return dot > 0 ? name.slice(dot + 1).toLowerCase() : '';
 }
 
-import { prettifyName } from './utils';
+function prettifyName(name: string, wikiStyle: string = 'github'): string {
+  // Strip .md extension
+  let base = name.replace(/\.md$/i, '');
+  if (wikiStyle === 'ado') {
+    // ADO uses %2D for literal hyphens, dashes for spaces
+    base = base.replace(/%2D/gi, '\x00').replace(/-/g, ' ').replace(/\x00/g, '-');
+  } else {
+    base = base.replace(/[-_]/g, ' ');
+  }
+  return base.replace(/\b\w/g, (c) => c.toUpperCase());
+}
 
 /** Parse a .order file's content into an ordered list of entry names. */
 export function parseOrderFile(content: string): string[] {
@@ -554,45 +564,41 @@ export function WikiTree({ api }: { api: PluginAPI }) {
       ? node.path
       : node.path.replace(/\/[^/]+$/, '') || '.';
 
-    try {
-      switch (action) {
-        case 'newFile': {
-          const name = await api.ui.showInput('File name');
-          if (!name) return;
-          const newPath = parentDir === '.' ? name : `${node.isDirectory ? node.path : parentDir}/${name}`;
-          await scoped.writeFile(newPath, '');
-          break;
-        }
-        case 'newFolder': {
-          const name = await api.ui.showInput('Folder name');
-          if (!name) return;
-          const newPath = parentDir === '.' ? name : `${node.isDirectory ? node.path : parentDir}/${name}`;
-          await scoped.mkdir(newPath);
-          break;
-        }
-        case 'rename': {
-          const newName = await api.ui.showInput('New name', node.name);
-          if (!newName || newName === node.name) return;
-          const newPath = node.path.replace(/[^/]+$/, newName);
-          await scoped.rename(node.path, newPath);
-          break;
-        }
-        case 'copy': {
-          const copyName = await api.ui.showInput('Copy name', node.name + ' copy');
-          if (!copyName) return;
-          const destPath = node.path.replace(/[^/]+$/, copyName);
-          await scoped.copy(node.path, destPath);
-          break;
-        }
-        case 'delete': {
-          const confirmed = await api.ui.showConfirm(`Delete "${node.name}"? This cannot be undone.`);
-          if (!confirmed) return;
-          await scoped.delete(node.path);
-          break;
-        }
+    switch (action) {
+      case 'newFile': {
+        const name = await api.ui.showInput('File name');
+        if (!name) return;
+        const newPath = parentDir === '.' ? name : `${node.isDirectory ? node.path : parentDir}/${name}`;
+        await scoped.writeFile(newPath, '');
+        break;
       }
-    } catch (err) {
-      api.ui.showError(`File operation failed: ${err}`);
+      case 'newFolder': {
+        const name = await api.ui.showInput('Folder name');
+        if (!name) return;
+        const newPath = parentDir === '.' ? name : `${node.isDirectory ? node.path : parentDir}/${name}`;
+        await scoped.mkdir(newPath);
+        break;
+      }
+      case 'rename': {
+        const newName = await api.ui.showInput('New name', node.name);
+        if (!newName || newName === node.name) return;
+        const newPath = node.path.replace(/[^/]+$/, newName);
+        await scoped.rename(node.path, newPath);
+        break;
+      }
+      case 'copy': {
+        const copyName = await api.ui.showInput('Copy name', node.name + ' copy');
+        if (!copyName) return;
+        const destPath = node.path.replace(/[^/]+$/, copyName);
+        await scoped.copy(node.path, destPath);
+        break;
+      }
+      case 'delete': {
+        const confirmed = await api.ui.showConfirm(`Delete "${node.name}"? This cannot be undone.`);
+        if (!confirmed) return;
+        await scoped.delete(node.path);
+        break;
+      }
     }
 
     loadTree();

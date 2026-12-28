@@ -13,7 +13,15 @@ function getFileName(path: string): string {
   return path.split('/').pop() || path;
 }
 
-import { prettifyName } from './utils';
+function prettifyName(name: string, wikiStyle: string = 'github'): string {
+  let base = name.replace(/\.md$/i, '');
+  if (wikiStyle === 'ado') {
+    base = base.replace(/%2D/gi, '\x00').replace(/-/g, ' ').replace(/\x00/g, '-');
+  } else {
+    base = base.replace(/[-_]/g, ' ');
+  }
+  return base.replace(/\b\w/g, (c) => c.toUpperCase());
+}
 
 function getBreadcrumb(path: string): string {
   return path.replace(/\//g, ' / ');
@@ -268,25 +276,21 @@ export function WikiViewer({ api }: { api: PluginAPI }) {
   // Load page names on mount
   useEffect(() => {
     loadPageNames();
-  }, [loadPageNames]);
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
-  // Reload page names only when refreshCount changes (not on every state notification)
+  // Reload page names on refreshCount changes
   useEffect(() => {
-    let lastRefreshCount = wikiState.refreshCount;
     return wikiState.subscribe(() => {
-      if (wikiState.refreshCount !== lastRefreshCount) {
-        lastRefreshCount = wikiState.refreshCount;
-        loadPageNames();
-      }
+      loadPageNames();
     });
   }, [loadPageNames]);
 
-  // Load file when selectedPath changes (including initial mount)
+  // Load initial file if selectedPath is already set on mount
   useEffect(() => {
     if (selectedPath) {
       loadFile(selectedPath);
     }
-  }, [loadFile, selectedPath]);
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Handle file selection with unsaved changes check
   const switchToFile = useCallback((newPath: string | null) => {
@@ -345,14 +349,12 @@ export function WikiViewer({ api }: { api: PluginAPI }) {
     if (!selectedPath) return;
     const scoped = wikiFilesRef.current;
     if (!scoped) return;
-    const previousContent = contentRef.current;
     try {
       setContent(newContent);
       await scoped.writeFile(selectedPath, newContent);
       setIsDirty(false);
       wikiState.setDirty(false);
     } catch (err) {
-      setContent(previousContent);
       api.ui.showError(`Failed to save: ${err}`);
     }
   }, [api, selectedPath]);
