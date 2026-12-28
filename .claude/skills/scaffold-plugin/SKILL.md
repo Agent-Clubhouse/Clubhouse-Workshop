@@ -111,7 +111,8 @@ Example help topic structure:
     "@types/react": "^19.0.0",
     "esbuild": "^0.24.0",
     "typescript": "^5.7.0",
-    "vitest": "^4.1.12"
+    "vite": "^7.0.0",
+    "vitest": "^5.1.2"
   }
 }
 ```
