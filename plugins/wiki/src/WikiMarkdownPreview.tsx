@@ -184,6 +184,10 @@ export function renderWikiMarkdown(content: string, pageNames: string[], wikiSty
   const raw = md.parse(content) as string;
   return DOMPurify.sanitize(raw, {
     ADD_ATTR: ['data-wiki-link', 'target'],
+    // DOMPurify 3.5 allows the button invoker attributes by default. Earlier
+    // versions removed them, so keep removing them: wiki content must not be
+    // able to drive dialogs, popovers or command listeners elsewhere in the app.
+    FORBID_ATTR: ['command', 'commandfor'],
   });
 }
 

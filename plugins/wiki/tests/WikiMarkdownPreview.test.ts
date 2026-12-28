@@ -155,6 +155,13 @@ describe('renderWikiMarkdown XSS sanitization', () => {
     expect(html).not.toContain('<iframe');
   });
 
+  it('strips button invoker attributes (command, commandfor)', () => {
+    const html = renderWikiMarkdown('<button command="show-modal" commandfor="some-dialog">open</button>', []);
+    expect(html).toContain('<button>open</button>');
+    expect(html).not.toContain('command');
+    expect(html).not.toContain('some-dialog');
+  });
+
   it('preserves safe markdown content after sanitization', () => {
     const html = renderWikiMarkdown('# Hello\n\n**bold** and *italic*', []);
     expect(html).toContain('<h1');
