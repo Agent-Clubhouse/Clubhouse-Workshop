@@ -39,7 +39,7 @@
     "tsup": "^8.0.0",
     "@types/node": "^20.0.0",
     "@types/react": "^19.0.0",
-    "vitest": "^3.0.0"
+    "vitest": "^4.1.12"
   },
   "keywords": [
     "clubhouse",
